@@ -1,0 +1,215 @@
+// The prompts without a terminal: what a key does to them and what they look like. `run.xl` connects them to one.
+from "std" import Option, String, Vec, format
+from "github.com/hasirciogluhq/xl-color" import bold, cyan, displayWidth, gray, green, red
+from "editor" import Editor
+from "keys" import Key, Press
+from "screen" import Frame
+
+export enum Step: u8 {
+    More = 0            // waits for the next key
+    Done = 1
+    Cancelled = 2
+}
+
+/// "? message " as every prompt starts.
+export fn heading(message: str) -> String {
+    return format("{} {} ", &cyan("?"), &bold(message))
+}
+
+/// The line that is left of an answered prompt.
+export fn answered(message: str, answer: str) -> String {
+    return format("{} {} {}", &green("✔"), &bold(message), &cyan(answer))
+}
+
+export fn cancelled(message: str) -> String {
+    return format("{} {}", &red("✖"), &bold(message))
+}
+
+fn isEnd(press: *Press) -> bool {
+    return press.key == Key.Cancel || press.key == Key.EndOfInput
+}
+
+/// A line of text. `check` returns what is wrong with an answer, or `None` when it is fine.
+export class TextPrompt {
+    message: String
+    fallback: String            // the answer when nothing is typed
+    mask: bool
+    check: fn(*String) -> Option<String>
+    editor: Editor
+    problem: String
+
+    fn init(self, message: str, fallback: str, mask: bool, check: fn(*String) -> Option<String>) {
+        self.message = String(message)
+        self.fallback = String(fallback)
+        self.mask = mask
+        self.check = check
+        self.editor = Editor()
+        self.problem = String()
+    }
+
+    fn press(self, press: *Press) -> Step {
+        if press.key == Key.Cancel || (press.key == Key.EndOfInput && self.editor.text.length() == 0) { return Step.Cancelled }
+        self.problem.clear()
+        if press.key == Key.Enter { return self.accept() ? Step.Done : Step.More }
+        if press.key == Key.EndOfInput { press.key = Key.Delete }
+        self.editor.press(press)
+        return Step.More
+    }
+
+    /// Whether the answer is fine; `problem` says why not.
+    fn accept(self) -> bool {
+        local answer = self.answer()
+        local wrong = self.check(&answer)
+        if wrong.isNone() { return true }
+        self.problem = wrong.unwrap()
+        return false
+    }
+
+    fn answer(self) -> String {
+        return self.editor.text.length() > 0 ? self.editor.text.clone() : self.fallback.clone()
+    }
+
+    fn draw(self, columns: usize, rows: usize) -> Frame {
+        local line = heading(self.message.asStr())
+        local before = displayWidth(line.asStr())
+        local column = before
+        if self.editor.text.length() == 0 {
+            if !self.mask { line.append(gray(self.fallback.asStr())) }
+        } else {
+            local (text, cursor) = self.editor.view(columns > before + 10 ? columns - before : 10, self.mask)
+            line.append(&text)
+            column = before + cursor
+        }
+        local frame = Frame(line, column)
+        if self.problem.length() > 0 { frame.addLine(&red(self.problem.asStr())) }
+        return frame
+    }
+
+    fn summary(self) -> String {
+        return self.mask ? String("********") : self.answer()
+    }
+}
+
+export class ConfirmPrompt {
+    message: String
+    yes: bool
+
+    fn init(self, message: str, fallback: bool) {
+        self.message = String(message)
+        self.yes = fallback
+    }
+
+    fn press(self, press: *Press) -> Step {
+        if isEnd(press) { return Step.Cancelled }
+        if press.key == Key.Enter { return Step.Done }
+        if press.key != Key.Text { return Step.More }
+        local answer = yesOrNo(&press.text)
+        if answer.isNone() { return Step.More }
+        self.yes = answer.unwrap()
+        return Step.Done
+    }
+
+    fn draw(self, columns: usize, rows: usize) -> Frame {
+        local line = heading(self.message.asStr())
+        line.append(gray(self.yes ? "(Y/n) " : "(y/N) "))
+        local column = displayWidth(line.asStr())
+        return Frame(line, column)
+    }
+
+    fn summary(self) -> String { return String(self.yes ? "yes" : "no") }
+}
+
+export fn yesOrNo(text: *String) -> Option<bool> {
+    if text.equalsIgnoreCase("y") || text.equalsIgnoreCase("yes") { return Option.Some(true) }
+    if text.equalsIgnoreCase("n") || text.equalsIgnoreCase("no") { return Option.Some(false) }
+    return Option.None
+}
+
+/// A list to choose one from, or with `many` any number.
+export class ListPrompt {
+    message: String
+    choices: Vec<String>
+    many: bool
+    at: usize
+    top: usize                  // the first choice that is shown
+    chosen: Vec<bool>
+
+    fn init(self, message: str, choices: *Vec<String>, many: bool) {
+        self.message = String(message)
+        self.choices = Vec<String>()
+        self.chosen = Vec<bool>()
+        for choice in *choices {
+            self.choices.push(choice.clone())
+            self.chosen.push(false)
+        }
+        self.many = many
+        self.at = 0
+        self.top = 0
+    }
+
+    fn press(self, press: *Press) -> Step {
+        local count = self.choices.length()
+        if isEnd(press) || count == 0 { return Step.Cancelled }
+        local key = press.key
+        if key == Key.Text {
+            if press.text.equals("j") { key = Key.Down }
+            if press.text.equals("k") { key = Key.Up }
+        }
+        switch key {
+            case Key.Enter {
+                if !self.many { self.chosen.set(self.at, true) }
+                return Step.Done
+            }
+            case Key.Down, Key.Tab { self.at = (self.at + 1) % count }
+            case Key.Up { self.at = (self.at + count - 1) % count }
+            case Key.Home { self.at = 0 }
+            case Key.End { self.at = count - 1 }
+            case Key.Text {
+                if self.many && press.text.equals(" ") { self.chosen.set(self.at, !*self.chosen.get(self.at)) }
+                if self.many && press.text.equals("a") {
+                    local all = self.picked().length() < count
+                    for i in 0..count { self.chosen.set(i, all) }
+                }
+            }
+            default { }
+        }
+        return Step.More
+    }
+
+    fn picked(self) -> Vec<usize> {
+        local out = Vec<usize>()
+        for on, i in self.chosen { if *on { out.push(i) } }
+        return out
+    }
+
+    fn draw(self, columns: usize, rows: usize) -> Frame {
+        local line = heading(self.message.asStr())
+        line.append(gray(self.many ? "(space to select, a for all, enter to confirm)" : "(arrows to move, enter to select)"))
+        local frame = Frame(line, 0)
+        local count = self.choices.length()
+        local room: usize = rows > 13 ? 10 : (rows > 4 ? rows - 3 : 1)
+        if room > count { room = count }
+        if self.at < self.top { self.top = self.at }
+        if self.at >= self.top + room { self.top = self.at + 1 - room }
+        for i in self.top..self.top + room {
+            local here = i == self.at
+            local row = here ? cyan("❯ ") : String("  ")
+            // An arrow at the edge shows that the list goes on.
+            if !here && i == self.top && i > 0 { row = gray("↑ ") }
+            if !here && i == self.top + room - 1 && i + 1 < count { row = gray("↓ ") }
+            if self.many { row.append(*self.chosen.get(i) ? green("◉ ") : gray("◯ ")) }
+            row.append(here ? cyan(self.choices.get(i).asStr()) : self.choices.get(i).clone())
+            frame.addLine(&row)
+        }
+        return frame
+    }
+
+    fn summary(self) -> String {
+        local out = String()
+        for i in self.picked() {
+            if out.length() > 0 { out.append(", ") }
+            out.append(self.choices.get(*i))
+        }
+        return out.length() > 0 ? out : String("none")
+    }
+}

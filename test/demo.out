@@ -1,0 +1,20 @@
+? Project name (my-app) 
+? Password 
+at least 4 characters
+? Password 
+? Create it? (Y/n) 
+answer y or n
+? Create it? (Y/n) 
+1) xlang
+2) C
+3) Rust
+? Language (number) 
+answer with a number from 1 to 3
+? Language (number) 
+1) tests
+2) docs
+3) ci
+? Extras (numbers) 
+Ada yes C 6 characters
+with tests
+with ci

@@ -1,0 +1,173 @@
+// The questions a program asks. Each returns `None` when the user gives up with Ctrl-C, Ctrl-D or Esc, or when the input ends.
+//
+// Without a terminal, such as with `yes | program` or a file as input, answers are read as lines: a list is answered with numbers.
+from "std" import Option, String, Vec, format, stdin, files
+from "std/str/num" import toI64
+from "keys" import KeyReader
+from "model" import ConfirmPrompt, ListPrompt, Step, TextPrompt, answered, cancelled, heading, yesOrNo
+from "screen" import Screen, interactive, outputFd, write
+from "terminal" import RawMode, readKeys
+
+fn fine(answer: *String) -> Option<String> { return Option.None }
+
+/// Asks for a line of text.
+export fn input(message: str) -> Option<String> { return askText(message, "", false, fine) }
+
+/// `fallback` is the answer when nothing is typed.
+export fn input(message: str, fallback: str) -> Option<String> { return askText(message, fallback, false, fine) }
+
+/// Asks again until `check` returns `None`; otherwise it returns what is wrong, which is shown.
+export fn input(message: str, fallback: str, check: fn(*String) -> Option<String>) -> Option<String> {
+    return askText(message, fallback, false, check)
+}
+
+/// Asks for a text that is not shown: every character is a star.
+export fn password(message: str) -> Option<String> { return askText(message, "", true, fine) }
+
+export fn password(message: str, check: fn(*String) -> Option<String>) -> Option<String> { return askText(message, "", true, check) }
+
+/// Asks for yes or no; `fallback` is the answer to Enter.
+export fn confirm(message: str, fallback: bool) -> Option<bool> {
+    local prompt = ConfirmPrompt(message, fallback)
+    if interactive() { return run(&prompt) ? Option.Some(prompt.yes) : Option.None }
+    while true {
+        local line = askLine(message, fallback ? "Y/n" : "y/N", false)?
+        if line.length() == 0 { return Option.Some(fallback) }
+        local answer = yesOrNo(&line)
+        if answer.isSome() { return answer }
+        complain("answer y or n")
+    }
+    return Option.None
+}
+
+/// Lets the user choose one of `choices` and returns its index.
+export fn select(message: str, choices: []str) -> Option<usize> {
+    local owned = strings(choices)
+    return selectFrom(message, &owned)
+}
+
+/// `select` for a list made at run time.
+export fn selectFrom(message: str, choices: *Vec<String>) -> Option<usize> {
+    return Option.Some(*askList(message, choices, false)?.get(0))
+}
+
+/// Lets the user choose any number of `choices` and returns their indexes in order.
+export fn multiSelect(message: str, choices: []str) -> Option<Vec<usize>> {
+    local owned = strings(choices)
+    return multiSelectFrom(message, &owned)
+}
+
+export fn multiSelectFrom(message: str, choices: *Vec<String>) -> Option<Vec<usize>> {
+    return askList(message, choices, true)
+}
+
+fn strings(list: []str) -> Vec<String> {
+    local out = Vec<String>()
+    for i in 0..list.len { out.push(String(list[i])) }
+    return out
+}
+
+/// Shows a prompt and gives it keys until it is answered; false when the user gave up.
+fn run<P>(prompt: *P) -> bool {
+    local raw = RawMode()
+    if !raw.on { return false }
+    local screen = Screen()
+    local keys = KeyReader()
+    local bytes = String()
+    while true {
+        local (columns, rows) = screen.size()
+        local frame = prompt.draw(columns, rows)
+        screen.draw(&frame)
+        bytes.clear()
+        if !readKeys(&bytes) { break }
+        keys.feed(bytes.asStr())
+        while true {
+            local next = keys.next()
+            if next.isNone() { break }
+            local press = next.unwrap()
+            local step = prompt.press(&press)
+            if step == Step.More { continue }
+            local message = prompt.message.asStr()
+            local line = step == Step.Done ? answered(message, prompt.summary().asStr()) : cancelled(message)
+            screen.finish(&line)
+            return step == Step.Done
+        }
+    }
+    screen.finish(&cancelled(prompt.message.asStr()))
+    return false
+}
+
+fn askText(message: str, fallback: str, mask: bool, check: fn(*String) -> Option<String>) -> Option<String> {
+    local prompt = TextPrompt(message, fallback, mask, check)
+    if interactive() { return run(&prompt) ? Option.Some(prompt.answer()) : Option.None }
+    while true {
+        prompt.editor.text = askLine(message, fallback, mask)?
+        if prompt.accept() { return Option.Some(prompt.answer()) }
+        complain(prompt.problem.asStr())
+    }
+    return Option.None
+}
+
+fn askList(message: str, choices: *Vec<String>, many: bool) -> Option<Vec<usize>> {
+    local prompt = ListPrompt(message, choices, many)
+    if choices.length() == 0 { return Option.None }
+    if interactive() { return run(&prompt) ? Option.Some(prompt.picked()) : Option.None }
+    for choice, i in *choices { write(outputFd(), &format("{}) {}\n", i + 1, choice)) }
+    while true {
+        local line = askLine(message, many ? "numbers" : "number", false)?
+        local picked = numbers(&line, choices.length())
+        if picked.isSome() && (many || picked.unwrap().length() == 1) { return numbers(&line, choices.length()) }
+        complain(format("answer with {} from 1 to {}", many ? "numbers" : "a number", choices.length()).asStr())
+    }
+    return Option.None
+}
+
+/// The numbers in `line`, from 1 to `count`, as indexes in order and each one once; `None` when something else is in it.
+export fn numbers(line: *String, count: usize) -> Option<Vec<usize>> {
+    local out = Vec<usize>()
+    for word in line.replaceAll(",", " ").splitAsciiWhitespace() {
+        local n: i64 = 0
+        if !toI64(word, &n) || n < 1 || n > count as i64 { return Option.None }
+        local index = (n - 1) as usize
+        if !out.contains(&index) { out.push(index) }
+    }
+    out.sort()
+    return Option.Some(out)
+}
+
+/// Asks for a line without drawing. `hidden` keeps a password off the screen when the input is a terminal.
+fn askLine(message: str, hint: str, hidden: bool) -> Option<String> {
+    local fd = outputFd()
+    local text = heading(message)
+    if hint.len > 0 { text.append(format("({}) ", hint)) }
+    write(fd, &text)
+    local terminal = files.isTerminal(0)
+    local line = hidden && terminal ? hiddenLine() : stdin().readLine()
+    if hidden || !terminal { write(fd, &String("\n")) }         // nobody typed the end of the line
+    return line
+}
+
+fn hiddenLine() -> Option<String> {
+    local prompt = TextPrompt("", "", true, fine)
+    local raw = RawMode()
+    local keys = KeyReader()
+    local bytes = String()
+    while raw.on {
+        bytes.clear()
+        if !readKeys(&bytes) { break }
+        keys.feed(bytes.asStr())
+        while true {
+            local next = keys.next()
+            if next.isNone() { break }
+            local press = next.unwrap()
+            local step = prompt.press(&press)
+            if step == Step.Done { return Option.Some(prompt.answer()) }
+            if step == Step.Cancelled { return Option.None }
+        }
+    }
+    return Option.None
+}
+
+fn complain(problem: str) {
+    write(outputFd(), &format("{}\n", problem))
+}

@@ -1,0 +1,6 @@
+[package]
+name = "xl-prompt"
+description = "Questions in the terminal: text, passwords, yes or no, and lists"
+
+[dependencies]
+"github.com/hasirciogluhq/xl-color" = "v0.2.0"

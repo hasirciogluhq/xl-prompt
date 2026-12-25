@@ -1,0 +1,94 @@
+// Drawing a prompt over itself.
+from "std" import String, files, fmtAppend, ioWrite
+from "std/os/env" import get
+from "terminal" import screenSize
+
+const NO_WRAP = "\x1b[?7l"      // a line wider than the terminal is cut, so every line takes one row
+const WRAP = "\x1b[?7h"
+
+/// What a prompt looks like: its lines, and where the cursor stands.
+export class Frame {
+    text: String            // the lines, with "\n" between them
+    row: usize
+    column: usize
+
+    fn init(self, text: String, column: usize) {
+        self.text = text
+        self.row = 0
+        self.column = column
+    }
+
+    fn addLine(self, line: *String) {
+        self.text.push(b'\n')
+        self.text.append(line)
+    }
+}
+
+/// Where prompts are shown: standard output, or standard error when the output goes to a file or a pipe.
+export fn outputFd() -> i32 {
+    return !files.isTerminal(1) && files.isTerminal(2) ? 2 : 1
+}
+
+/// Whether a prompt can be drawn and answered key by key.
+export fn interactive() -> bool {
+    local name = String("TERM")
+    return files.isTerminal(0) && files.enableEscapes(outputFd()) && !get(&name).unwrapOr(String()).equals("dumb")
+}
+
+export class Screen {
+    fd: i32
+    row: usize              // of the cursor in what is drawn now
+
+    fn init(self) {
+        self.fd = outputFd()
+        self.row = 0
+    }
+
+    fn size(self) -> (usize, usize) { return screenSize(self.fd) }
+
+    /// Replaces what is drawn by `frame`.
+    fn draw(self, frame: *Frame) {
+        local out = self.home()
+        out.append(NO_WRAP)
+        out.append(frame.text.replaceAll("\n", "\r\n"))
+        out.append(WRAP)
+        local up = countLines(&frame.text) - 1 - frame.row
+        if up > 0 { fmtAppend(&out, "\x1b[{}A", up) }
+        out.push(b'\r')
+        if frame.column > 0 { fmtAppend(&out, "\x1b[{}C", frame.column) }
+        self.row = frame.row
+        write(self.fd, &out)
+    }
+
+    /// Replaces what is drawn by a line that stays.
+    fn finish(self, line: *String) {
+        local out = self.home()
+        out.append(line)
+        out.append("\r\n")
+        self.row = 0
+        write(self.fd, &out)
+    }
+
+    /// Goes to the start of what is drawn and clears it.
+    fn home(self) -> String {
+        local out = String("\r")
+        if self.row > 0 { fmtAppend(&out, "\x1b[{}A", self.row) }
+        out.append("\x1b[J")
+        return out
+    }
+}
+
+fn countLines(text: *String) -> usize {
+    local n: usize = 1
+    for i in 0..text.length() { if text.at(i) == b'\n' { n++ } }
+    return n
+}
+
+export fn write(fd: i32, text: *String) {
+    local at: usize = 0
+    while at < text.length() {
+        local n = ioWrite(fd, text.asStr()[at..].ptr, text.length() - at)
+        if n <= 0 { return }
+        at += n as usize
+    }
+}

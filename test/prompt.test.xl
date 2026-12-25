@@ -1,0 +1,204 @@
+// Unit tests: keys, editing, and every prompt without a terminal.
+from "std" import Option, String, Vec, Suite, T, suiteInit, test, suiteRun, expectEq, expectTrue, expectFalse
+from "github.com/hasirciogluhq/xl-color" import strip
+from "../editor" import Editor
+from "../keys" import Key, KeyReader, Press
+from "../model" import ConfirmPrompt, ListPrompt, Step, TextPrompt
+from "../prompt" import numbers
+
+fn same(t: *T, got: String, want: str) { expectTrue(t, got.equals(want)) }
+
+/// The keys in `bytes` as letters; text stands as it is.
+fn names(reader: *KeyReader) -> String {
+    local out = String()
+    for press in *reader {
+        switch press.key {
+            case Key.Text { out.append(&press.text) }
+            case Key.Enter { out.append("<enter>") }
+            case Key.Cancel { out.append("<cancel>") }
+            case Key.Up { out.append("<up>") }
+            case Key.Left { out.append("<left>") }
+            case Key.Home { out.append("<home>") }
+            case Key.Delete { out.append("<delete>") }
+            case Key.Backspace { out.append("<back>") }
+            default { out.append("<?>") }
+        }
+    }
+    return out
+}
+
+fn read(bytes: str) -> String {
+    local reader = KeyReader()
+    reader.feed(bytes)
+    return names(&reader)
+}
+
+fn keys(t: *T) {
+    same(t, read("ab\r"), "ab<enter>")
+    same(t, read("\x1b[A\x1bOA\x1b[D"), "<up><up><left>")
+    same(t, read("\x1b[H\x1b[1~\x1b[3~\x7f"), "<home><home><delete><back>")
+    same(t, read("\x1b"), "<cancel>")
+    same(t, read("\x03"), "<cancel>")
+    same(t, read("\x1b[1;5A\x1b[15~x\x1bq"), "<up><?>x<?>")
+    same(t, read("çğ日"), "çğ日")
+}
+
+/// What is cut off by the end of a read is put together.
+fn split(t: *T) {
+    local reader = KeyReader()
+    reader.feed("a\xC3")
+    same(t, names(&reader), "a")
+    reader.feed("\xA7\x1b[")
+    same(t, names(&reader), "ç")
+    reader.feed("A")
+    same(t, names(&reader), "<up>")
+}
+
+fn typed(bytes: str) -> Editor {
+    local editor = Editor()
+    local reader = KeyReader()
+    reader.feed(bytes)
+    for press in reader { editor.press(&press) }
+    return editor
+}
+
+fn editing(t: *T) {
+    same(t, typed("abc\x7f").text.clone(), "ab")
+    same(t, typed("güz\x1b[D\x7f").text.clone(), "gz")
+    same(t, typed("güz\x1b[H\x1b[3~\x1b[3~").text.clone(), "z")
+    same(t, typed("bc\x1b[Ha").text.clone(), "abc")
+    same(t, typed("one two  \x17").text.clone(), "one ")
+    same(t, typed("abc\x1b[D\x15").text.clone(), "c")
+    same(t, typed("abc\x1b[D\x0b").text.clone(), "ab")
+    same(t, typed("xe\xCC\x81\x7f").text.clone(), "x")           // e and a combining accent
+    same(t, typed("\x7f\x1b[D\x1b[C\x1b[3~").text.clone(), "")
+}
+
+fn viewing(t: *T) {
+    local editor = typed("abcdefghij")
+    local (tail, end) = editor.view(5, false)
+    same(t, tail, "ghij")
+    expectEq(t, end as i64, 4)
+    editor.cursor = 0
+    local (head, start) = editor.view(5, false)
+    same(t, head, "abcde")
+    expectEq(t, start as i64, 0)
+    local (stars, at) = typed("şifre\x1b[D").view(20, true)
+    same(t, stars, "*****")
+    expectEq(t, at as i64, 4)
+    local (wide, column) = typed("日本語").view(5, false)
+    same(t, wide, "本語")
+    expectEq(t, column as i64, 4)
+}
+
+/// Presses the keys and returns the last step.
+fn press<P>(prompt: *P, bytes: str) -> Step {
+    local reader = KeyReader()
+    reader.feed(bytes)
+    local step = Step.More
+    for p in reader { step = prompt.press(&p) }
+    return step
+}
+
+fn noSpaces(text: *String) -> Option<String> {
+    return text.contains(" ") ? Option.Some(String("no spaces")) : Option.None
+}
+
+fn plain<P>(prompt: *P) -> String {
+    return strip(prompt.draw(80, 24).text.asStr())
+}
+
+fn text(t: *T) {
+    local prompt = TextPrompt("Name", "ada", false, noSpaces)
+    same(t, plain(&prompt), "? Name ada")
+    expectTrue(t, press(&prompt, "a b\r") == Step.More)
+    same(t, plain(&prompt), "? Name a b\nno spaces")
+    expectTrue(t, press(&prompt, "\x7f\x7f") == Step.More)
+    same(t, plain(&prompt), "? Name a")
+    expectTrue(t, press(&prompt, "\r") == Step.Done)
+    same(t, prompt.answer(), "a")
+    expectTrue(t, press(&prompt, "\x04\x7f") == Step.More)
+    expectTrue(t, press(&prompt, "\r") == Step.Done)
+    same(t, prompt.answer(), "ada")
+    expectTrue(t, press(&prompt, "\x04") == Step.Cancelled)
+}
+
+fn secret(t: *T) {
+    local prompt = TextPrompt("Password", "", true, noSpaces)
+    press(&prompt, "abc")
+    same(t, plain(&prompt), "? Password ***")
+    same(t, prompt.summary(), "********")
+    same(t, prompt.answer(), "abc")
+}
+
+fn yesNo(t: *T) {
+    local prompt = ConfirmPrompt("Sure", true)
+    same(t, plain(&prompt), "? Sure (Y/n) ")
+    expectTrue(t, press(&prompt, "x") == Step.More)
+    expectTrue(t, press(&prompt, "\r") == Step.Done && prompt.yes)
+    expectTrue(t, press(&prompt, "N") == Step.Done && !prompt.yes)
+    expectTrue(t, press(&prompt, "\x1b") == Step.Cancelled)
+}
+
+fn listOf(count: usize, many: bool) -> ListPrompt {
+    local choices = Vec<String>()
+    for i in 0..count { choices.push(String(1, b'a' + i as u8)) }
+    return ListPrompt("Pick", &choices, many)
+}
+
+fn lists(t: *T) {
+    local one = listOf(3, false)
+    expectTrue(t, press(&one, "\x1b[A") == Step.More)
+    expectEq(t, one.at as i64, 2)
+    press(&one, "\x1b[Bj")
+    expectEq(t, one.at as i64, 1)
+    expectTrue(t, press(&one, "\r") == Step.Done)
+    same(t, one.summary(), "b")
+
+    local many = listOf(3, true)
+    press(&many, " \x1b[B\x1b[B ")
+    same(t, many.summary(), "a, c")
+    press(&many, "a")
+    expectEq(t, many.picked().length() as i64, 3)
+    press(&many, "a")
+    same(t, many.summary(), "none")
+    local none = listOf(0, false)
+    expectTrue(t, press(&none, "\r") == Step.Cancelled)
+}
+
+fn scrolling(t: *T) {
+    local list = listOf(26, false)
+    expectTrue(t, plain(&list).endsWith("\n❯ a\n  b\n  c\n  d\n  e\n  f\n  g\n  h\n  i\n↓ j"))
+    list.at = 12
+    expectTrue(t, plain(&list).endsWith("\n↑ d\n  e\n  f\n  g\n  h\n  i\n  j\n  k\n  l\n❯ m"))
+    list.at = 25
+    expectTrue(t, plain(&list).endsWith("\n  y\n❯ z"))
+}
+
+fn numbered(t: *T) {
+    local line = String(" 3, 1 3")
+    local picked = numbers(&line, 3).unwrap()
+    expectEq(t, picked.length() as i64, 2)
+    expectEq(t, *picked.get(0) as i64, 0)
+    expectEq(t, *picked.get(1) as i64, 2)
+    for bad in ["0", "4", "x", "-1", "1 2 y"] {
+        local s = String(*bad)
+        expectTrue(t, numbers(&s, 3).isNone())
+    }
+}
+
+@entry fn main() -> i32 {
+    local s = Suite { }
+    suiteInit(&s)
+    test(&s, "keys", keys)
+    test(&s, "keys in pieces", split)
+    test(&s, "editing", editing)
+    test(&s, "the visible part of a line", viewing)
+    test(&s, "text", text)
+    test(&s, "password", secret)
+    test(&s, "confirm", yesNo)
+    test(&s, "lists", lists)
+    test(&s, "long lists", scrolling)
+    test(&s, "numbers", numbered)
+    return suiteRun(&s)
+}

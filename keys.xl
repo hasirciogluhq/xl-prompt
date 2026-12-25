@@ -1,0 +1,123 @@
+// From the bytes of a terminal to keys.
+from "std" import Option, String
+from "std/encoding/utf8" import utf8SeqLen
+
+export enum Key: u8 {
+    Other = 0           // a key no prompt uses
+    Text = 1            // characters to type, in `Press.text`
+    Enter = 2
+    Cancel = 3          // Ctrl-C and Esc
+    EndOfInput = 4      // Ctrl-D
+    Tab = 5
+    Backspace = 6
+    Delete = 7
+    Left = 8
+    Right = 9
+    Up = 10
+    Down = 11
+    Home = 12
+    End = 13
+    KillLeft = 14       // Ctrl-U
+    KillRight = 15      // Ctrl-K
+    KillWord = 16       // Ctrl-W
+}
+
+export class Press {
+    key: Key
+    text: String
+
+    fn init(self, key: Key) {
+        self.key = key
+        self.text = String()
+    }
+}
+
+/// Splits what arrives into keys. A sequence that is cut off waits for the rest.
+export class KeyReader {
+    pending: String
+
+    fn init(self) { self.pending = String() }
+
+    fn feed(self, bytes: str) { self.pending.append(bytes) }
+
+    fn next(self) -> Option<Press> {
+        local bytes = self.pending.asStr()
+        if bytes.len == 0 { return Option.None }
+        local used: usize = 1
+        local press = Press(control(bytes[0]))
+        if bytes[0] == 0x1B {
+            used = sequenceEnd(bytes)
+            if used > bytes.len { return Option.None }
+            press.key = sequence(bytes[0..used])
+        } else if bytes[0] >= b' ' && bytes[0] != 0x7F {
+            // As many characters at once as there are, so a pasted text is drawn once.
+            used = 0
+            while used < bytes.len && bytes[used] >= b' ' && bytes[used] != 0x7F {
+                local n = utf8SeqLen(bytes[used])
+                if n == 0 { n = 1 }
+                if used + n > bytes.len { break }
+                used += n
+            }
+            if used == 0 { return Option.None }
+            press.key = Key.Text
+            press.text.append(bytes[0..used])
+        }
+        self.pending = String(bytes[used..])
+        return Option.Some(press)
+    }
+}
+
+fn control(c: u8) -> Key {
+    switch c {
+        case 13, 10 { return Key.Enter }
+        case 3 { return Key.Cancel }
+        case 4 { return Key.EndOfInput }
+        case 9 { return Key.Tab }
+        case 8, 127 { return Key.Backspace }
+        case 1 { return Key.Home }
+        case 5 { return Key.End }
+        case 2 { return Key.Left }
+        case 6 { return Key.Right }
+        case 16 { return Key.Up }
+        case 14 { return Key.Down }
+        case 21 { return Key.KillLeft }
+        case 11 { return Key.KillRight }
+        case 23 { return Key.KillWord }
+        default { return Key.Other }
+    }
+}
+
+/// Where the escape sequence at the start of `s` ends; past the end of `s` when a part is missing. An Esc that nothing follows in the
+/// same read is the key itself, because a terminal sends a sequence in one piece.
+fn sequenceEnd(s: str) -> usize {
+    if s.len == 1 || s[1] == 0x1B { return 1 }
+    if s[1] == b'O' { return 3 }
+    if s[1] != b'[' { return 2 }
+    local i: usize = 2
+    while i < s.len && (s[i] < 0x40 || s[i] > 0x7E) { i++ }
+    return i + 1
+}
+
+/// https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h2-PC-Style-Function-Keys
+fn sequence(s: str) -> Key {
+    if s.len == 1 { return Key.Cancel }
+    if s.len < 3 { return Key.Other }
+    switch s[s.len - 1] {
+        case b'A' { return Key.Up }
+        case b'B' { return Key.Down }
+        case b'C' { return Key.Right }
+        case b'D' { return Key.Left }
+        case b'H' { return Key.Home }
+        case b'F' { return Key.End }
+        case b'~' {
+            if s.len != 4 { return Key.Other }
+            switch s[2] {
+                case b'1', b'7' { return Key.Home }
+                case b'4', b'8' { return Key.End }
+                case b'3' { return Key.Delete }
+                default { return Key.Other }
+            }
+        }
+        default { return Key.Other }
+    }
+}

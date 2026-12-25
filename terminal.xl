@@ -1,0 +1,148 @@
+// The keyboard and the size of the terminal: what std has no function for.
+from "std" import String
+from "std/sys" import sysRead
+
+#if os == "linux"
+from "std/sys" import sysIoctl
+// include/uapi/asm-generic/ioctls.h and termbits.h; struct termios is four u32 of flags, a u8 and 19 control characters.
+define TCGETS = 0x5401
+define TCSETSW = 0x5403
+define TIOCGWINSZ = 0x5413
+define WORDS = 9
+define LFLAG = 3
+define IFLAG = 0
+define RAW_OFF = 0x800B         // of c_lflag: IEXTEN, ECHO, ICANON, ISIG
+define INPUT_OFF = 0x500        // of c_iflag: IXON, ICRNL
+define VTIME = 22               // c_cc[5] and c_cc[6], as bytes of the structure
+define VMIN = 23
+type Flags = u32
+#elif os == "macos"
+// <sys/termios.h>: four u64 of flags, 20 control characters and two u64 of speeds
+// (https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man4/termios.4.html).
+@library("System") declare fn tcgetattr(fd: i32, termios: *u64) -> i32
+@library("System") declare fn tcsetattr(fd: i32, when: i32, termios: *u64) -> i32
+define TIOCGWINSZ = 0x40087468
+define WORDS = 9
+define LFLAG = 3
+define IFLAG = 0
+define RAW_OFF = 0x588          // IEXTEN, ICANON, ISIG, ECHO
+define INPUT_OFF = 0x300        // IXON, ICRNL
+define VMIN = 48                // c_cc[16] and c_cc[17]
+define VTIME = 49
+type Flags = u64
+#elif os == "windows"
+from "std/sys" import sysStdHandle
+from "std/encoding/utf16" import toUtf8
+@library("kernel32") declare fn GetConsoleMode(handle: i64, mode: *u32) -> i32
+@library("kernel32") declare fn SetConsoleMode(handle: i64, mode: u32) -> i32
+@library("kernel32") declare fn ReadConsoleW(handle: i64, buf: *u16, n: u32, read: *u32, control: *void) -> i32
+@library("kernel32") declare fn GetConsoleOutputCP() -> u32
+@library("kernel32") declare fn SetConsoleOutputCP(page: u32) -> i32
+@library("kernel32") declare fn GetConsoleScreenBufferInfo(handle: i64, info: *i16) -> i32
+// https://learn.microsoft.com/windows/console/setconsolemode
+define RAW_OFF = 7              // ENABLE_PROCESSED_INPUT, ENABLE_LINE_INPUT, ENABLE_ECHO_INPUT
+define VT_INPUT = 0x200         // ENABLE_VIRTUAL_TERMINAL_INPUT: arrow keys arrive as escape sequences
+define UTF8_PAGE = 65001
+#endif
+
+/// While it lives, every key arrives at once, is not shown, and Ctrl-C is a key like the others. `drop` puts the old mode back.
+export class RawMode {
+    on: bool
+#if os == "windows"
+    saved: u32
+    page: u32               // the code page of the output, which is seldom UTF-8
+#else
+    saved: [Flags; WORDS]
+#endif
+
+    fn init(self) {
+        self.on = false
+#if os == "windows"
+        self.saved = 0
+        self.page = GetConsoleOutputCP()
+        local handle = sysStdHandle(0)
+        if GetConsoleMode(handle, &self.saved) == 0 { return }
+        self.on = SetConsoleMode(handle, (self.saved & ~(RAW_OFF as u32)) | VT_INPUT) != 0
+        SetConsoleOutputCP(UTF8_PAGE)
+#else
+        self.saved = [0; WORDS]
+        if !readMode(&self.saved[0]) { return }
+        local raw = self.saved
+        raw[LFLAG] = raw[LFLAG] & ~(RAW_OFF as Flags)
+        raw[IFLAG] = raw[IFLAG] & ~(INPUT_OFF as Flags)
+        local bytes = &raw[0] as *u8
+        bytes[VMIN] = 1             // a read waits for one byte
+        bytes[VTIME] = 0            // and no longer
+        self.on = writeMode(&raw[0])
+#endif
+    }
+
+    fn drop(self) {
+        if !self.on { return }
+#if os == "windows"
+        SetConsoleMode(sysStdHandle(0), self.saved)
+        SetConsoleOutputCP(self.page)
+#else
+        writeMode(&self.saved[0])
+#endif
+    }
+}
+
+#if os == "linux"
+fn readMode(mode: *Flags) -> bool { return sysIoctl(0, TCGETS, mode as *void) == 0 }
+fn writeMode(mode: *Flags) -> bool { return sysIoctl(0, TCSETSW, mode as *void) == 0 }
+#elif os == "macos"
+fn readMode(mode: *Flags) -> bool { return tcgetattr(0, mode) == 0 }
+fn writeMode(mode: *Flags) -> bool { return tcsetattr(0, 1, mode) == 0 }        // TCSADRAIN
+#endif
+
+/// Waits for keys and appends what arrives, in UTF-8. False when the input has ended.
+export fn readKeys(out: *String) -> bool {
+#if os == "windows"
+    // ReadFile gives NULs for letters outside ASCII, so the console is read in UTF-16.
+    local units: [u16; 65] = [0; 65]
+    local n: u32 = 0
+    if ReadConsoleW(sysStdHandle(0), &units[0], 64, &n, nil) == 0 || n == 0 { return false }
+    if units[n - 1] >= 0xD800 && units[n - 1] < 0xDC00 {            // the other half of a pair is still to come
+        local more: u32 = 0
+        ReadConsoleW(sysStdHandle(0), &units[n], 1, &more, nil)
+        n += more
+    }
+    local bytes: [u8; 200] = [0; 200]
+    local length = toUtf8(&units[0], n as usize, &bytes[0], 200, false)
+    out.append(bytes[0..length])
+    return true
+#else
+    local bytes: [u8; 256] = [0; 256]
+    local n = sysRead(0, &bytes[0], 256)
+    if n <= 0 { return false }
+    out.append(bytes[0..n as usize])
+    return true
+#endif
+}
+
+/// Columns and rows of the terminal behind `fd`; 80 by 24 when it does not say.
+export fn screenSize(fd: i32) -> (usize, usize) {
+    local columns: usize = 0
+    local rows: usize = 0
+#if os == "windows"
+    // CONSOLE_SCREEN_BUFFER_INFO: size, cursor, attributes, window (left, top, right, bottom), largest window
+    local info: [i16; 11] = [0; 11]
+    if GetConsoleScreenBufferInfo(sysStdHandle(fd), &info[0]) != 0 {
+        columns = (info[7] - info[5] + 1) as usize
+        rows = (info[8] - info[6] + 1) as usize
+    }
+#else
+    local size: [u16; 4] = [0; 4]                                   // struct winsize: rows, columns, pixels
+#if os == "linux"
+    local ok = sysIoctl(fd, TIOCGWINSZ, &size[0] as *void) == 0
+#else
+    local ok = syscall(54, fd, TIOCGWINSZ, &size[0]) == 0           // ioctl; the libc function is variadic
+#endif
+    if ok {
+        columns = size[1] as usize
+        rows = size[0] as usize
+    }
+#endif
+    return (columns > 0 ? columns : 80, rows > 0 ? rows : 24)
+}
