@@ -1,10 +1,10 @@
 // Unit tests: keys, editing, and every prompt without a terminal.
 from "std" import Option, String, Vec, Suite, T, suiteInit, test, suiteRun, expectEq, expectTrue, expectFalse
 from "github.com/hasirciogluhq/xl-color" import strip
-from "../editor" import Editor
-from "../keys" import Key, KeyReader, Press
-from "../model" import ConfirmPrompt, ListPrompt, Step, TextPrompt
-from "../prompt" import numbers
+from "../src/editor" import Editor
+from "../src/keys" import Key, KeyReader, Press
+from "../src/model" import ConfirmPrompt, ListPrompt, Step, TextPrompt
+from "../src/prompt" import numbers
 
 fn same(t: *T, got: String, want: str) { expectTrue(t, got.equals(want)) }
 

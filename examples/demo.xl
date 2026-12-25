@@ -1,6 +1,6 @@
 // Every kind of question. Run it in a terminal, or with answers: printf 'Ada\nsecret\ny\n2\n1,3\n' | demo
 from "std" import Option, String, println
-from "../index" import confirm, input, multiSelect, password, select
+from "../src/index" import confirm, input, multiSelect, password, select
 
 fn longEnough(text: *String) -> Option<String> {
     if text.length() >= 4 { return Option.None }
