@@ -1,0 +1,91 @@
+// A line of text that is being typed.
+from "std" import String
+from "github.com/hasirciogluhq/xl-color" import displayWidth, truncate
+from "keys" import Key, Press
+
+export class Editor {
+    text: String
+    cursor: usize               // in bytes, always between two characters
+
+    fn init(self) {
+        self.text = String()
+        self.cursor = 0
+    }
+
+    /// Does what a key does to the text; false when it does nothing here.
+    fn press(self, press: *Press) -> bool {
+        switch press.key {
+            case Key.Text {
+                self.replace(self.cursor, self.cursor, press.text.asStr())
+                return true
+            }
+            case Key.Backspace { self.replace(self.before(self.cursor), self.cursor, "") }
+            case Key.Delete { self.replace(self.cursor, self.after(self.cursor), "") }
+            case Key.KillLeft { self.replace(0, self.cursor, "") }
+            case Key.KillRight { self.replace(self.cursor, self.text.length(), "") }
+            case Key.KillWord {
+                local s = self.text.asStr()
+                local start = self.cursor
+                while start > 0 && s[start - 1] == b' ' { start-- }
+                while start > 0 && s[start - 1] != b' ' { start-- }
+                self.replace(start, self.cursor, "")
+            }
+            case Key.Left { self.cursor = self.before(self.cursor) }
+            case Key.Right { self.cursor = self.after(self.cursor) }
+            case Key.Home { self.cursor = 0 }
+            case Key.End { self.cursor = self.text.length() }
+            default { return false }
+        }
+        return true
+    }
+
+    /// The part of the text around the cursor that fits into `room` columns, and the column of the cursor in it. With `mask` every
+    /// character is a star.
+    fn view(self, room: usize, mask: bool) -> (String, usize) {
+        local shown = mask ? stars(self.text.asStr()) : self.text.clone()
+        local cursor = mask ? stars(self.text.asStr()[0..self.cursor]).length() : self.cursor
+        local s = shown.asStr()
+        local start: usize = 0
+        while start < cursor && displayWidth(s[start..cursor]) + 1 > room { start = next(s, start) }
+        return (truncate(s[start..], room, ""), displayWidth(s[start..cursor]))
+    }
+
+    /// Puts `with` in place of the bytes from `lo` to `hi`, and the cursor behind it.
+    fn replace(self, lo: usize, hi: usize, with: str) {
+        local fresh = String(with)
+        self.text = self.text.splice(lo, hi, &fresh)
+        self.cursor = lo + with.len
+    }
+
+    fn before(self, at: usize) -> usize {
+        local s = self.text.asStr()
+        local i = at
+        while i > 0 {
+            i--
+            while i > 0 && (s[i] & 0xC0) == 0x80 { i-- }
+            if displayWidth(s[i..at]) > 0 { break }             // an accent goes with its letter
+        }
+        return i
+    }
+
+    fn after(self, at: usize) -> usize {
+        local s = self.text.asStr()
+        local i = next(s, at)
+        while i < s.len && displayWidth(s[i..next(s, i)]) == 0 { i = next(s, i) }
+        return i
+    }
+}
+
+/// The start of the character after the one at `i`.
+fn next(s: str, i: usize) -> usize {
+    local at = i
+    if at < s.len { at++ }
+    while at < s.len && (s[at] & 0xC0) == 0x80 { at++ }
+    return at
+}
+
+fn stars(s: str) -> String {
+    local out = String()
+    for i in 0..s.len { if (s[i] & 0xC0) != 0x80 { out.push(b'*') } }
+    return out
+}
