@@ -4,4 +4,4 @@ description = "Questions in the terminal: text, passwords, yes or no, and lists"
 root = "src"
 
 [dependencies]
-"github.com/hasirciogluhq/xl-color" = "v0.2.0"
+"github.com/hasirciogluhq/xl-color" = "v0.2.3"

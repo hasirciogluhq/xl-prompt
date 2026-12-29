@@ -86,7 +86,7 @@ terminal. Colors come from [xl-color](https://github.com/hasirciogluhq/xl-color)
 ```bash
 xl test                          # unit tests
 xl run examples/demo.xl          # every kind of question
-test/run.sh <xlc> <stdlib dir>   # what CI runs
+test/run.sh   # what CI runs
 ```
 
 CI runs the tests on Linux (x86-64, arm64) and Windows x86-64 with the newest `xlc` and stdlib releases.

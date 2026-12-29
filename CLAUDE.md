@@ -13,5 +13,5 @@ Questions in the terminal: text, passwords, yes or no, and lists, for the xlang 
 ```sh
 xl test                          # unit tests
 xl run examples/demo.xl          # the examples of README.md
-test/run.sh <xlc> <stdlib dir>   # what CI runs
+test/run.sh   # what CI runs
 ```
