@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/hasirciogluhq/xl-prompt/compare/v0.1.1...v0.1.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* use xl-color v0.2.3, which builds with std v2 ([#5](https://github.com/hasirciogluhq/xl-prompt/issues/5)) ([f6c0f45](https://github.com/hasirciogluhq/xl-prompt/commit/f6c0f4580ca182df7da98a2ec0bacffc872082dd))
+
 ## [0.1.1](https://github.com/hasirciogluhq/xl-prompt/compare/v0.1.0...v0.1.1) (2026-12-25)
 
 
